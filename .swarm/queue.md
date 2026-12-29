@@ -9,22 +9,6 @@ Item IDs: `<DIVISION-CODE>-<3-digit-number>` — assigned sequentially, never re
 
 ## Pending
 
-- [ ] [SWC-054] [OPEN] Live-file layout in the CLI: item files, archive with index, chain field
-      priority: medium | project: misc
-      notes: The convention is documented in docs/LIVE_FILES.md and is not implemented in the CLI.
-             Work, in this order:
-             1. Parser: keep field lines and section headings it does not know when it rewrites queue.md
-             (today next:, chain:, detail: and a held section are removed by claim/done).
-             2. WorkItem: first-class chain and detail fields; HELD status that swarm ready skips.
-             3. swarm add / next_item_id: read archive/INDEX.md so that an archived number is not reused.
-             4. swarm detail: move the narrative of an item to .swarm/items/<ID>.md, verbatim.
-             5. swarm prune: move closed items and old state entries to .swarm/archive/, write INDEX.md,
-             refuse on a dirty file, idempotent; swarm prune --verify for the three conservation checks.
-             6. swarm comments: decide if a thread moves or stays when its item is archived.
-             7. ARCHITECTURE.md: replace "Done items are never deleted" with the archive rule.
-             A reference script with 16 tests exists outside this repository and can be ported.
-      refs: docs/LIVE_FILES.md
-
 - [ ] [SWC-013] [OPEN] Phase 2: schedules.md + workflow composition (cron-based)
       priority: high | project: misc
       notes: scheduler.py: Schedule dataclass, add_schedule(), is_due(), _cron_is_due() (stdlib, no croniter),
@@ -233,3 +217,20 @@ Item IDs: `<DIVISION-CODE>-<3-digit-number>` — assigned sequentially, never re
 - [x] [SWC-053] [DONE · 2026-08-20T19:25Z] swarm gui: fix the three defects that made the dashboard's only endpoint return 500, make the page self-contained, add write routes
       priority: high | project: misc
       notes: GET /api/state.json raised NameError (bare json, no module-level import in cli.py) on every request since the command shipped. send_error() after end_headers() concatenated a second HTTP response, so the client saw a 200 whose body began HTTP/1.0 500 -- which is why the failure went unnoticed. operations.get_colony_summary() called _fmt_ts without importing it from models, erroring out every division holding a claim/done timestamp (4 of 29 on oasis-x, incl. the org root). Also: discover_divisions() reported git-worktree copies under .claude/ as peer divisions; swarm gui --open passed encoding= to webbrowser.open(). Template rewritten CDN-free (React/ReactDOM/Babel/Tailwind/Google font -> plain DOM + CSS, 25KB, no build step). POST /api/item/{add,claim,done,block,comment} call operations.py, so a browser write produces the same queue.md entry and the same append-only claims/ record as the CLI. Bound to 127.0.0.1; per-run X-Swarm-Token; Origin check; division allow-list; 64KB body cap; BaseHTTPRequestHandler so unmatched paths no longer serve the working directory; --read-only and --agent. 26 new tests, 334 passing (was 308). This is the read-write half of ORG-044 / SWC-043 -- the first surface where a human drives the protocol without the terminal. | Landed on branch fix/gui-human-surface. Verified against the live oasis-x colony (27 divisions, 0 errors, 395 items) and a scratch colony for the write path.
+
+- [x] [SWC-054] [DONE · 2026-12-29T20:43Z] Live-file layout in the CLI: item files, archive with index, chain field
+      priority: medium | project: misc
+      notes: The convention is documented in docs/LIVE_FILES.md. The CLI implements it since PR #9.
+             Work that was done, in this order:
+             1. Parser: keep field lines and section headings it does not know when it rewrites queue.md
+             (today next:, chain:, detail: and a held section are removed by claim/done).
+             2. WorkItem: first-class chain and detail fields; HELD status that swarm ready skips.
+             3. swarm add / next_item_id: read archive/INDEX.md so that an archived number is not reused.
+             4. swarm detail: move the narrative of an item to .swarm/items/<ID>.md, verbatim.
+             5. swarm prune: move closed items and old state entries to .swarm/archive/, write INDEX.md,
+             refuse on a dirty file, idempotent; swarm prune --verify for the three conservation checks.
+             6. swarm comments: decide if a thread moves or stays when its item is archived.
+             7. ARCHITECTURE.md: replace "Done items are never deleted" with the archive rule.
+             A reference script with 16 tests exists outside this repository and can be ported.
+      refs: docs/LIVE_FILES.md
+      chain: PR #8; PR #9
