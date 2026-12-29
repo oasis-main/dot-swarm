@@ -233,7 +233,9 @@ files). This means:</p>
 <ul>
   <li>Items in Active have been claimed (move here from Pending when claimed)</li>
   <li>Items in Pending are OPEN and sorted by priority</li>
-  <li>Items in Done are kept for history (never deleted)</li>
+  <li>Done items are never deleted. They stay in Done until <code class="language-plaintext highlighter-rouge">swarm prune</code> moves them
+verbatim to <code class="language-plaintext highlighter-rouge">.swarm/archive/</code> (see <a href="LIVE_FILES.md">Keeping Live Files Short</a>)</li>
+  <li>Field lines, status text and sections the parser does not know are kept on a rewrite</li>
   <li>Use <code class="language-plaintext highlighter-rouge">[&gt;]</code> checkbox syntax for active items (visual indicator)</li>
   <li>The <code class="language-plaintext highlighter-rouge">priority</code> and <code class="language-plaintext highlighter-rouge">project</code> fields are machine-readable — the CLI parses them</li>
 </ul>

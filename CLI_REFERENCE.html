@@ -276,7 +276,11 @@ swarm claim API-042 <span class="nt">--agent</span> my-agent-id
 <div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm <span class="k">done </span>API-042
 swarm <span class="k">done </span>API-042 <span class="nt">--note</span> <span class="s2">"Fixed by switching to sliding window counter"</span>
 swarm <span class="k">done </span>API-042 <span class="nt">--next</span> <span class="s2">"Pick up API-043 next"</span>   <span class="c"># update state.md focus</span>
+swarm <span class="k">done </span>API-042 <span class="nt">--chain</span> <span class="s2">"PR #118"</span>               <span class="c"># record where the work is</span>
 </code></pre></div></div>
+
+<p><code class="language-plaintext highlighter-rouge">--chain</code> writes the <code class="language-plaintext highlighter-rouge">chain:</code> line of the item. After the item is archived, the same
+text is its row in <code class="language-plaintext highlighter-rouge">archive/INDEX.md</code>.</p>
 
 <blockquote class="warning">
   <p><strong>Inspector gate:</strong> When the <strong>inspector</strong> role is enabled, <code class="language-plaintext highlighter-rouge">swarm done</code> is blocked
@@ -322,6 +326,50 @@ item unless they are present.</p>
 <div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm unblock API-042                  <span class="c"># → OPEN</span>
 swarm unblock API-042 <span class="nt">--reclaim</span>        <span class="c"># → re-CLAIMED by current agent</span>
 </code></pre></div></div>
+
+<hr />
+
+<h2 id="live-file-maintenance">Live File Maintenance</h2>
+
+<p>See <a href="LIVE_FILES.md">Keeping Live Files Short</a> for the layout these commands maintain.</p>
+
+<h3 id="swarm-detail"><code class="language-plaintext highlighter-rouge">swarm detail</code></h3>
+
+<p>Move the narrative of live items from <code class="language-plaintext highlighter-rouge">queue.md</code> to <code class="language-plaintext highlighter-rouge">.swarm/items/&lt;ID&gt;.md</code>, verbatim.
+<code class="language-plaintext highlighter-rouge">queue.md</code> keeps the header and the <code class="language-plaintext highlighter-rouge">priority:</code>, <code class="language-plaintext highlighter-rouge">next:</code>, <code class="language-plaintext highlighter-rouge">blocked:</code> and <code class="language-plaintext highlighter-rouge">chain:</code> lines,
+plus a <code class="language-plaintext highlighter-rouge">detail:</code> line with the path of the item file.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm detail <span class="nt">--dry-run</span>
+swarm detail
+swarm detail <span class="nt">--ids</span> API-042,API-043
+swarm detail <span class="nt">--skip-ids</span> API-050
+</code></pre></div></div>
+
+<h3 id="swarm-prune"><code class="language-plaintext highlighter-rouge">swarm prune</code></h3>
+
+<p>Move closed items from <code class="language-plaintext highlighter-rouge">queue.md</code> and old entries from <code class="language-plaintext highlighter-rouge">state.md</code> to <code class="language-plaintext highlighter-rouge">.swarm/archive/</code>,
+verbatim, and write <code class="language-plaintext highlighter-rouge">archive/INDEX.md</code>.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm prune <span class="nt">--dry-run</span>
+swarm prune                       <span class="c"># items closed 7 or more days ago</span>
+swarm prune <span class="nt">--min-age-days</span> 0
+swarm prune <span class="nt">--queue-only</span>          <span class="c"># or --state-only</span>
+swarm prune <span class="nt">--verify</span> HEAD~1       <span class="c"># report lines or ids lost since a git ref</span>
+</code></pre></div></div>
+
+<p>Both commands exit with code 2 and write nothing when git reports uncommitted changes
+in a file they would write.</p>
+
+<h3 id="swarm-comment--swarm-comments"><code class="language-plaintext highlighter-rouge">swarm comment</code> / <code class="language-plaintext highlighter-rouge">swarm comments</code></h3>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm comment API-042 <span class="s2">"Use a token bucket."</span>
+swarm comment API-042 <span class="s2">"Agreed."</span> <span class="nt">--reply-to</span> 3f9a1c2b7d10
+swarm comments API-042            <span class="c"># item file sections, then the thread</span>
+swarm comments API-042 <span class="nt">--verify</span>   <span class="c"># with signature status</span>
+</code></pre></div></div>
+
+<p><code class="language-plaintext highlighter-rouge">swarm comments</code> also prints the <code class="language-plaintext highlighter-rouge">## Notes</code>, <code class="language-plaintext highlighter-rouge">## Feedback</code> and <code class="language-plaintext highlighter-rouge">## Discussion</code> sections
+of <code class="language-plaintext highlighter-rouge">.swarm/items/&lt;ID&gt;.md</code> when the item file has them.</p>
 
 <hr />
 

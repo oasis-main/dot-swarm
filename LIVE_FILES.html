@@ -7,13 +7,9 @@ long-lived division reached 300 KB in <code class="language-plaintext highlighte
 tools return in a single call. An agent that reads a truncated queue acts on a partial
 picture and does not know it.</p>
 
-<p>This page describes a file convention that keeps the live files small without losing
-text. It has been used by hand on two production repositories.</p>
-
-<p>!!! warning “Status: convention, not yet a <code class="language-plaintext highlighter-rouge">swarm</code> feature”
-    The <code class="language-plaintext highlighter-rouge">swarm</code> CLI does not implement this layout yet. Read
-    <a href="#compatibility-with-the-cli">Compatibility with the CLI</a> before you adopt it in a
-    repository where agents run <code class="language-plaintext highlighter-rouge">swarm</code> write commands.</p>
+<p>This page describes a file layout that keeps the live files small without losing
+text, and the two commands that maintain it: <code class="language-plaintext highlighter-rouge">swarm detail</code> and <code class="language-plaintext highlighter-rouge">swarm prune</code>. The layout
+also works with no tool at all, for agents that only edit the markdown files.</p>
 
 <h2 id="the-layout">The layout</h2>
 
@@ -73,6 +69,15 @@ steps, the evidence.</p>
   </tbody>
 </table>
 
+<p><code class="language-plaintext highlighter-rouge">swarm detail</code> does the move for every live item, or for the items named with <code class="language-plaintext highlighter-rouge">--ids</code>:</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm detail <span class="nt">--dry-run</span>          <span class="c"># report what would move</span>
+swarm detail                    <span class="c"># move the narrative of each live item</span>
+swarm detail <span class="nt">--ids</span> API-042      <span class="c"># one item</span>
+</code></pre></div></div>
+
+<p>The text moves verbatim. A field of five lines or more moves with it.</p>
+
 <p>A plain search lists every live item with its line number, in any harness:</p>
 
 <div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nb">grep</span> <span class="nt">-n</span> <span class="s1">'^- \[.\] \['</span> .swarm/queue.md
@@ -110,7 +115,8 @@ Use one or more of these forms, separated by semicolons:</p>
   </tbody>
 </table>
 
-<p>Write the <code class="language-plaintext highlighter-rouge">chain:</code> line when you close the item. Status text written by hand drifts: in
+<p>Write the <code class="language-plaintext highlighter-rouge">chain:</code> line when you close the item. <code class="language-plaintext highlighter-rouge">swarm done API-042 --chain "PR #118"</code>
+writes it for you. Status text written by hand drifts: in
 one repository 14 of 46 item headers were behind what git showed. A chain line lets the
 next agent check the header against the pull request in one step.</p>
 
@@ -131,7 +137,17 @@ note.</p>
 <p>To find the history of a closed item, search <code class="language-plaintext highlighter-rouge">INDEX.md</code> for the id, then open the item
 file and the pull request named in the chain column.</p>
 
-<p>Three checks make the move safe to trust:</p>
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code>swarm prune <span class="nt">--dry-run</span>           <span class="c"># report what would move</span>
+swarm prune                     <span class="c"># move items closed 7 or more days ago</span>
+swarm prune <span class="nt">--min-age-days</span> 0    <span class="c"># move every closed item now</span>
+swarm prune <span class="nt">--verify</span> HEAD~1     <span class="c"># compare with the commit before the prune</span>
+</code></pre></div></div>
+
+<p><code class="language-plaintext highlighter-rouge">swarm prune</code> refuses to run while git reports uncommitted changes in a file it would
+write, so every prune is one commit that can be reviewed and reverted. A second run
+changes nothing.</p>
+
+<p><code class="language-plaintext highlighter-rouge">swarm prune --verify &lt;git-ref&gt;</code> runs three checks that make the move safe to trust:</p>
 
 <ol>
   <li>Every non-blank line of the original files is present in the live files, the archive
@@ -140,31 +156,71 @@ or an item file.</li>
   <li>The total byte count is not smaller than before.</li>
 </ol>
 
-<p>Item ids are never reused. Before taking a new number, read the highest number in
-<code class="language-plaintext highlighter-rouge">queue.md</code> and in <code class="language-plaintext highlighter-rouge">archive/INDEX.md</code>.</p>
+<p>Item ids are never reused. <code class="language-plaintext highlighter-rouge">swarm add</code> reads the archive and the item files as well as
+<code class="language-plaintext highlighter-rouge">queue.md</code> before it gives out a number. If you add an item by hand, read the highest
+number in <code class="language-plaintext highlighter-rouge">queue.md</code> and in <code class="language-plaintext highlighter-rouge">archive/INDEX.md</code> first.</p>
 
 <h2 id="held-items">Held items</h2>
 
 <p>Some open items should not be picked up: a frozen project, or work that waits on a
-decision. Give them the status <code class="language-plaintext highlighter-rouge">HELD</code> and group them under one heading. A held item is
-open, is not offered as ready work, and is not archived.</p>
+decision. There are two ways to hold an item, and both can be used together:</p>
+
+<ul>
+  <li>Write a status that starts with <code class="language-plaintext highlighter-rouge">HELD</code>, for example <code class="language-plaintext highlighter-rouge">[HELD · frozen until Q3]</code>.</li>
+  <li>Move the item under a heading of your own, for example <code class="language-plaintext highlighter-rouge">## Held (project freeze)</code>.</li>
+</ul>
+
+<p>A held item is open, is not listed by <code class="language-plaintext highlighter-rouge">swarm ready</code>, cannot be claimed, and is not
+archived. To release it, change the status to <code class="language-plaintext highlighter-rouge">OPEN</code> and move the item back to Pending.</p>
 
 <h2 id="notes-discussion-and-media">Notes, discussion and media</h2>
 
-<ul>
-  <li>Notes belong in the item file. An optional <code class="language-plaintext highlighter-rouge">## Notes</code> heading separates working
-notes from the design narrative above it.</li>
-  <li>Discussion and feedback belong in the comment thread of the item. `swarm comment
-    <ID> "<text>"` appends to `.swarm/comments/<ID>.jsonl`, and `swarm comments <ID>` prints
-the thread. The thread is append-only and can be signed, so it does not conflict when
-two agents write at once.
-</ID></ID></text></ID>
-  </li>
-  <li>Media for an item goes in <code class="language-plaintext highlighter-rouge">.swarm/items/media/&lt;ID&gt;/</code>, linked from the item file
-with a relative path. Keep files small (a few megabytes at most) and store anything
-larger outside the repository, with its location and a one-line description in the
-item file. Do not commit a screenshot that shows a key, a token or a password.</li>
-</ul>
+<p>An item file can carry three optional headings below the narrative. The headings are
+exact, so a file search can find one kind of text across all items.</p>
+
+<table>
+  <thead>
+    <tr>
+      <th>Heading</th>
+      <th>Content</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">## Notes</code></td>
+      <td>Working notes: findings, measurements, open questions</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">## Feedback</code></td>
+      <td>A correction or a ruling from a person or a reviewer</td>
+    </tr>
+    <tr>
+      <td><code class="language-plaintext highlighter-rouge">## Discussion</code></td>
+      <td>An exchange about a decision that is not made yet</td>
+    </tr>
+  </tbody>
+</table>
+
+<p>Each entry under <code class="language-plaintext highlighter-rouge">## Feedback</code> or <code class="language-plaintext highlighter-rouge">## Discussion</code> starts with a line that says when, who
+and where: <code class="language-plaintext highlighter-rouge">- 2026-03-03 · dana · PR #118</code>. Entries are added at the end, and nobody
+edits the entry of another author. A ruling in <code class="language-plaintext highlighter-rouge">## Feedback</code> does not change the status:
+whoever applies it changes the header in <code class="language-plaintext highlighter-rouge">queue.md</code>.</p>
+
+<div class="language-bash highlighter-rouge"><div class="highlight"><pre class="highlight"><code><span class="nb">grep</span> <span class="nt">-l</span> <span class="s1">'^## Feedback'</span> .swarm/items/<span class="k">*</span>.md           <span class="c"># items that have feedback</span>
+<span class="nb">grep</span> <span class="nt">-n</span> <span class="nt">-A20</span> <span class="s1">'^## Feedback'</span> .swarm/items/API-042.md
+</code></pre></div></div>
+
+<p><code class="language-plaintext highlighter-rouge">swarm comment &lt;ID&gt; "&lt;text&gt;"</code> is the second way to discuss an item. It appends to
+<code class="language-plaintext highlighter-rouge">.swarm/comments/&lt;ID&gt;.jsonl</code>, and each entry can be signed with the key of the agent.
+Use the item file when plain text that any agent can read and search is enough. Use the
+comment thread when you need proof of who wrote an entry. <code class="language-plaintext highlighter-rouge">swarm comments &lt;ID&gt;</code> prints
+both: the sections of the item file first, then the signed thread. Neither file moves
+when the item is archived.</p>
+
+<p>Media for an item goes in <code class="language-plaintext highlighter-rouge">.swarm/items/media/&lt;ID&gt;/</code>, linked from the item file with a
+relative path. Keep files small (a few megabytes at most) and store anything larger
+outside the repository, with its location and a one-line description in the item file.
+Do not commit a screenshot that shows a key, a token or a password.</p>
 
 <h2 id="size-targets">Size targets</h2>
 
@@ -195,24 +251,24 @@ item file. Do not commit a screenshot that shows a key, a token or a password.</
   </tbody>
 </table>
 
-<h2 id="compatibility-with-the-cli">Compatibility with the CLI</h2>
+<h2 id="what-the-cli-keeps">What the CLI keeps</h2>
 
-<p>Until the CLI supports this layout, three behaviours matter:</p>
+<p><code class="language-plaintext highlighter-rouge">queue.md</code> is edited by hand as well as by the CLI, so a CLI write changes only what the
+command is about. <code class="language-plaintext highlighter-rouge">swarm claim</code>, <code class="language-plaintext highlighter-rouge">swarm done</code>, <code class="language-plaintext highlighter-rouge">swarm block</code> and the other write
+commands keep:</p>
 
-<ol>
-  <li><strong><code class="language-plaintext highlighter-rouge">swarm</code> write commands drop the new field lines.</strong> <code class="language-plaintext highlighter-rouge">swarm claim</code>, <code class="language-plaintext highlighter-rouge">swarm done</code> and
-the other commands that rewrite <code class="language-plaintext highlighter-rouge">queue.md</code> keep only the fields the parser knows
-(<code class="language-plaintext highlighter-rouge">priority</code>, <code class="language-plaintext highlighter-rouge">project</code>, <code class="language-plaintext highlighter-rouge">notes</code>, <code class="language-plaintext highlighter-rouge">depends</code>, <code class="language-plaintext highlighter-rouge">supersedes</code>, <code class="language-plaintext highlighter-rouge">duplicates</code>, <code class="language-plaintext highlighter-rouge">refs</code>,
-<code class="language-plaintext highlighter-rouge">proof</code>, <code class="language-plaintext highlighter-rouge">inspect_fails</code>, <code class="language-plaintext highlighter-rouge">max_retries</code>). The lines <code class="language-plaintext highlighter-rouge">next:</code>, <code class="language-plaintext highlighter-rouge">chain:</code> and <code class="language-plaintext highlighter-rouge">detail:</code>
-are removed on the next rewrite, and so are extra headings such as a held section.</li>
-  <li><strong><code class="language-plaintext highlighter-rouge">swarm add</code> does not look in the archive.</strong> The next item number comes from
-<code class="language-plaintext highlighter-rouge">queue.md</code> only, so a number that was archived can be given out again.</li>
-  <li><strong>The Done section is described as permanent.</strong> <a href="ARCHITECTURE.md">Architecture</a> says
-done items are never deleted. The archive keeps that promise in a different file.</li>
-</ol>
+<ul>
+  <li>field lines the parser has no attribute for, such as <code class="language-plaintext highlighter-rouge">next:</code>, <code class="language-plaintext highlighter-rouge">chain:</code>, <code class="language-plaintext highlighter-rouge">detail:</code> or
+one of your own, with their continuation lines;</li>
+  <li>status text the parser does not produce, such as <code class="language-plaintext highlighter-rouge">[MERGED PR #118 · not deployed]</code>,
+for as long as the command does not change the status of that item;</li>
+  <li>the text above the first section, the text between a heading and its first item, and
+every section other than Active, Pending and Done.</li>
+</ul>
 
-<p>If your agents use <code class="language-plaintext highlighter-rouge">swarm</code> write commands, you can still adopt the layout with fields
-the parser keeps: put the item file path in <code class="language-plaintext highlighter-rouge">refs:</code>, the work chain in <code class="language-plaintext highlighter-rouge">proof:</code>, and the
-next step in <code class="language-plaintext highlighter-rouge">notes:</code>. Do not archive closed items until <code class="language-plaintext highlighter-rouge">swarm add</code> reads the index.</p>
+<p>A status that starts with <code class="language-plaintext highlighter-rouge">DONE</code>, or a checked box, reads as done. A status that starts
+with <code class="language-plaintext highlighter-rouge">CANCELLED</code>, <code class="language-plaintext highlighter-rouge">SUPERSEDED</code>, <code class="language-plaintext highlighter-rouge">OBSOLETE</code>, <code class="language-plaintext highlighter-rouge">WONTFIX</code> or <code class="language-plaintext highlighter-rouge">DUPLICATE</code> reads as cancelled.
+Any other unknown status reads as open.</p>
 
-<p>If your agents edit the markdown directly, the layout works as described.</p>
+<p>One behaviour to know: a CLI write sorts the Pending section by priority. Items of the
+same priority keep their order.</p>
