@@ -445,11 +445,13 @@ def review(ctx: click.Context, item_id: str, agent: str | None) -> None:
 @click.option("--agent", default=None)
 @click.option("--note", default="", help="Brief completion note")
 @click.option("--next", "next_focus", default=None, help="Set state.md next focus")
+@click.option("--chain", default="",
+              help="Where the work can be found later, e.g. 'PR #118' or 'commit 3fa9c21'")
 @click.option("--force", is_flag=True, default=False,
               help="Bypass Inspector proof requirement (human override)")
 @click.pass_context
 def done(ctx: click.Context, item_id: str, agent: str | None, note: str,
-         next_focus: str | None, force: bool) -> None:
+         next_focus: str | None, chain: str, force: bool) -> None:
     """Mark a work item as done.
 
     When the Inspector role is enabled, workers cannot mark items done directly —
@@ -468,7 +470,7 @@ def done(ctx: click.Context, item_id: str, agent: str | None, note: str,
             sys.exit(1)
 
     try:
-        item = done_item(paths, item_id, agent_id, note)
+        item = done_item(paths, item_id, agent_id, note, chain=chain)
         updates: dict = {
             "last_agent": agent_id,
             "Active items": update_active_items(paths, remove=item_id),
@@ -2147,6 +2149,7 @@ def ls_cmd(ctx: click.Context, section: str, priority: str | None,
     STATE_ICON = {
         "OPEN": "[ ]", "CLAIMED": "[>]", "PARTIAL": "[~]",
         "BLOCKED": "[!]", "DONE": "[x]", "CANCELLED": "[-]",
+        "HELD": "[=]",
     }
 
     for label, items in sections:
@@ -3168,8 +3171,15 @@ def comments_cmd(ctx: click.Context, item_id: str, verify: bool) -> None:
     from . import identity as _identity
     paths = _get_paths(ctx.obj["path"])
     thread = _comments.read_comments(paths, item_id)
+    sections = _comments.read_item_sections(paths, item_id)
+    for title, text in sections.items():
+        click.echo(f"## {title}  (.swarm/items/{item_id.replace('/', '_')}.md)")
+        for line in text.splitlines():
+            click.echo(f"    {line}")
+        click.echo("")
     if not thread:
-        click.echo(f"No comments on [{item_id}].")
+        if not sections:
+            click.echo(f"No comments on [{item_id}].")
         return
     known_ids = {c.comment_id for c in thread}
     for c in thread:
@@ -3185,6 +3195,65 @@ def comments_cmd(ctx: click.Context, item_id: str, verify: bool) -> None:
                 status = "  [✓ verified]" if ok else "  [✗ signature does not verify]"
         click.echo(f"[{c.comment_id}] {c.agent_id} @ {c.timestamp}{reply}{status}")
         click.echo(f"    {c.body}")
+
+
+# ---------------------------------------------------------------------------
+# swarm prune / swarm detail — keep the live files short (SWC-054)
+# ---------------------------------------------------------------------------
+
+@cli.command(name="prune")
+@click.option("--min-age-days", type=int, default=7, show_default=True,
+              help="Move an item only when it closed at least this many days ago")
+@click.option("--dry-run", is_flag=True, help="Report what would move; write nothing")
+@click.option("--queue-only", is_flag=True, help="Leave state.md as it is")
+@click.option("--state-only", is_flag=True, help="Leave queue.md as it is")
+@click.option("--verify", "verify_base", default=None, metavar="GIT_REF",
+              help="Do not prune: compare the files with GIT_REF and report lost lines or ids")
+@click.pass_context
+def prune_cmd(ctx: click.Context, min_age_days: int, dry_run: bool, queue_only: bool,
+              state_only: bool, verify_base: str | None) -> None:
+    """Move closed items and old state entries to .swarm/archive/.
+
+    The text moves verbatim and archive/INDEX.md lists each archived item
+    with its work chain. Refuses to run when git reports uncommitted changes
+    in a file it would write. A second run changes nothing.
+    """
+    from . import prune as _prune
+    paths = _get_paths(ctx.obj["path"])
+    if queue_only and state_only:
+        raise click.UsageError("--queue-only and --state-only exclude each other.")
+    if verify_base:
+        argv = ["verify", "--swarm", str(paths.root), "--base", verify_base]
+    else:
+        argv = ["prune", "--swarm", str(paths.root), "--min-age-days", str(min_age_days)]
+        argv += ["--dry-run"] if dry_run else []
+        argv += ["--queue-only"] if queue_only else []
+        argv += ["--state-only"] if state_only else []
+    code = _prune.main(argv)
+    if code:
+        ctx.exit(code)
+
+
+@cli.command(name="detail")
+@click.option("--ids", default=None, help="Comma list of item IDs; default is each live item")
+@click.option("--skip-ids", default=None, help="Comma list of item IDs to leave as they are")
+@click.option("--dry-run", is_flag=True, help="Report what would move; write nothing")
+@click.pass_context
+def detail_cmd(ctx: click.Context, ids: str | None, skip_ids: str | None, dry_run: bool) -> None:
+    """Move the narrative of live items to .swarm/items/<ID>.md.
+
+    queue.md keeps the header and the priority, next, blocked and chain
+    lines of each item, plus a 'detail:' line with the path of its item file.
+    """
+    from . import prune as _prune
+    paths = _get_paths(ctx.obj["path"])
+    argv = ["detail", "--swarm", str(paths.root)]
+    argv += ["--ids", ids] if ids else []
+    argv += ["--skip-ids", skip_ids] if skip_ids else []
+    argv += ["--dry-run"] if dry_run else []
+    code = _prune.main(argv)
+    if code:
+        ctx.exit(code)
 
 
 # ---------------------------------------------------------------------------

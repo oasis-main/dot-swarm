@@ -242,7 +242,11 @@ Mark a claimed item as done.
 swarm done API-042
 swarm done API-042 --note "Fixed by switching to sliding window counter"
 swarm done API-042 --next "Pick up API-043 next"   # update state.md focus
+swarm done API-042 --chain "PR #118"               # record where the work is
 ```
+
+`--chain` writes the `chain:` line of the item. After the item is archived, the same
+text is its row in `archive/INDEX.md`.
 
 {: .warning }
 > **Inspector gate:** When the **inspector** role is enabled, `swarm done` is blocked
@@ -292,6 +296,53 @@ Clear a blocked item back to Open (or back to Claimed if an agent is specified).
 swarm unblock API-042                  # → OPEN
 swarm unblock API-042 --reclaim        # → re-CLAIMED by current agent
 ```
+
+---
+
+## Live File Maintenance
+
+See [Keeping Live Files Short](LIVE_FILES.md) for the layout these commands maintain.
+
+### `swarm detail`
+
+Move the narrative of live items from `queue.md` to `.swarm/items/<ID>.md`, verbatim.
+`queue.md` keeps the header and the `priority:`, `next:`, `blocked:` and `chain:` lines,
+plus a `detail:` line with the path of the item file.
+
+```bash
+swarm detail --dry-run
+swarm detail
+swarm detail --ids API-042,API-043
+swarm detail --skip-ids API-050
+```
+
+### `swarm prune`
+
+Move closed items from `queue.md` and old entries from `state.md` to `.swarm/archive/`,
+verbatim, and write `archive/INDEX.md`.
+
+```bash
+swarm prune --dry-run
+swarm prune                       # items closed 7 or more days ago
+swarm prune --min-age-days 0
+swarm prune --queue-only          # or --state-only
+swarm prune --verify HEAD~1       # report lines or ids lost since a git ref
+```
+
+Both commands exit with code 2 and write nothing when git reports uncommitted changes
+in a file they would write.
+
+### `swarm comment` / `swarm comments`
+
+```bash
+swarm comment API-042 "Use a token bucket."
+swarm comment API-042 "Agreed." --reply-to 3f9a1c2b7d10
+swarm comments API-042            # item file sections, then the thread
+swarm comments API-042 --verify   # with signature status
+```
+
+`swarm comments` also prints the `## Notes`, `## Feedback` and `## Discussion` sections
+of `.swarm/items/<ID>.md` when the item file has them.
 
 ---
 

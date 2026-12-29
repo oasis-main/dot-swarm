@@ -422,7 +422,7 @@ function DivisionCard(div) {
 
 const STATE_COLOR = {
   OPEN: "gray", CLAIMED: "blue", PARTIAL: "blue", COMPETING: "yellow",
-  REVIEW: "yellow", BLOCKED: "red", DONE: "green", CANCELLED: "gray"
+  REVIEW: "yellow", BLOCKED: "red", DONE: "green", CANCELLED: "gray", HELD: "gray"
 };
 
 /** Which write actions make sense for an item in this state. */
@@ -439,7 +439,7 @@ function actionsFor(item, division) {
   if (st === "CLAIMED" || st === "PARTIAL" || st === "COMPETING" || st === "REVIEW") {
     out.push(["Done", "go", () => act(key, "done", base, "")]);
   }
-  if (st !== "DONE" && st !== "BLOCKED" && st !== "CANCELLED") {
+  if (st !== "DONE" && st !== "BLOCKED" && st !== "CANCELLED" && st !== "HELD") {
     out.push(["Block", "danger", () => {
       const reason = prompt("Why is " + item.id + " blocked?");
       if (reason && reason.trim()) act(key, "block", { ...base, reason: reason.trim() }, "");

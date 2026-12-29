@@ -30,6 +30,13 @@ class ItemState(str, Enum):
     BLOCKED = "BLOCKED"
     DONE = "DONE"
     CANCELLED = "CANCELLED"
+    HELD = "HELD"              # open, deliberately not offered as ready work
+
+
+# Words that open a free-form stamp and mean "closed". A stamp such as
+# "SUPERSEDED · by API-050" has no state of its own in ItemState, so it maps
+# to CANCELLED; the stamp text itself is kept verbatim (WorkItem.stamp_raw).
+CLOSED_STAMP_WORDS = ("CANCELLED", "CANCELED", "SUPERSEDED", "WONTFIX", "DUPLICATE", "OBSOLETE")
 
 
 # A division code is the prefix of a sequential item ID (CLD in CLD-042). It
@@ -73,6 +80,14 @@ class WorkItem:
     max_retries: int = 0        # 0 = use role default; >0 overrides at task level
     # Transient (resolution-time only — not persisted in queue.md):
     competitors: list["Claim"] = field(default_factory=list)
+    # Verbatim source of the item as it stood in queue.md, and what the parser
+    # read from it. to_line() uses these to rewrite only what changed, so a
+    # field, a status text or a continuation line that the parser does not
+    # know survives a rewrite (see docs/LIVE_FILES.md).
+    raw: str = field(default="", compare=False, repr=False)
+    stamp_raw: str = field(default="", compare=False, repr=False)
+    _spans: dict = field(default_factory=dict, compare=False, repr=False)
+    _snapshot: tuple | None = field(default=None, compare=False, repr=False)
 
     # Regex patterns for parsing queue.md lines
     # Matches uppercase-prefix IDs like ORG-002 or hash IDs like sw-a1b2.
@@ -102,6 +117,8 @@ class WorkItem:
 
         item = cls(id=m.group("id"), description=m.group("description").strip())
         stamp = m.group("stamp").strip()
+        item.stamp_raw = stamp
+        word = re.split(r"[ ·:]", stamp, maxsplit=1)[0].upper()
 
         if stamp == "OPEN":
             item.state = ItemState.OPEN
@@ -121,16 +138,183 @@ class WorkItem:
             item.notes = f"BLOCKED: {bm.group('reason')}"
         elif stamp == "CANCELLED":
             item.state = ItemState.CANCELLED
+        # Free-form stamps: "[DONE · agent 2026-03-04 · PR #118]",
+        # "[HELD · frozen project]", "[MERGED PR #66 · not applied]". The
+        # first word decides the state; the text is kept in stamp_raw.
+        elif word == "DONE":
+            item.state = ItemState.DONE
+        elif word in CLOSED_STAMP_WORDS:
+            item.state = ItemState.CANCELLED
+        elif word == "HELD":
+            item.state = ItemState.HELD
+        elif m.group("checkbox") in "xX":
+            item.state = ItemState.DONE
 
         return item
 
-    def to_line(self) -> str:
-        """Render item back to queue.md line format."""
+    # ----- lossless rewrite -------------------------------------------------
+
+    def public_dict(self) -> dict:
+        """The item as a plain dict, without the parser's bookkeeping."""
+        hidden = ("raw", "stamp_raw", "_spans", "_snapshot")
+        return {k: v for k, v in self.__dict__.items() if k not in hidden}
+
+    def _status_key(self) -> tuple:
+        return (self.state, self.claimed_by, self.claimed_at, self.done_at)
+
+    def _field_values(self) -> dict:
+        return {
+            "priority": (self.priority, self.project),
+            "notes": self.notes,
+            "depends": tuple(self.depends),
+            "supersedes": tuple(self.supersedes),
+            "duplicates": tuple(self.duplicates),
+            "refs": tuple(self.refs),
+            "proof": self.proof,
+            "inspect_fails": self.inspect_fails,
+            "max_retries": self.max_retries,
+        }
+
+    def remember_source(self, raw_lines: list[str], spans: dict) -> None:
+        """Record the verbatim source of this item (called by the queue parser)."""
+        while raw_lines and not raw_lines[-1].strip():
+            raw_lines = raw_lines[:-1]
+        self.raw = "\n".join(raw_lines)
+        self._spans = dict(spans)
+        self._snapshot = (self._status_key(), self.description, self._field_values())
+
+    def _extra_field_span(self, lines: list[str], key: str) -> tuple[int, int] | None:
+        """(start, end) of the lines of an unknown field: its line plus the
+        deeper-indented lines that continue it. Lines that belong to a known
+        field (a wrapped notes value may start with "chain: ...") are skipped.
+        """
+        taken = {n for a, b in self._spans.values() for n in range(a, b)}
+        indents = [len(ln) - len(ln.lstrip()) for ln in lines[1:] if ln.strip() and ln[:1] == " "]
+        field_indent = min(indents, default=6)
+        prefix = f"{key}:"
+        for n in range(1, len(lines)):
+            ln = lines[n]
+            if n in taken or len(ln) - len(ln.lstrip()) != field_indent:
+                continue
+            if not ln.strip().startswith(prefix):
+                continue
+            end = n + 1
+            while (end < len(lines) and end not in taken and lines[end].strip()
+                   and len(lines[end]) - len(lines[end].lstrip()) > field_indent):
+                end += 1
+            return n, end
+        return None
+
+    def extra_field(self, key: str) -> str:
+        """Value of a field line the parser has no attribute for (chain, detail, next...)."""
+        lines = self.raw.split("\n")
+        span = self._extra_field_span(lines, key)
+        if span is None:
+            return ""
+        text = " ".join(ln.strip() for ln in lines[span[0]:span[1]])
+        return text[len(key) + 1:].strip()
+
+    def set_extra_field(self, key: str, value: str) -> None:
+        """Write a field line the parser has no attribute for (chain, detail, next...).
+
+        Replaces the field (with its continuation lines) when the item has
+        one, else adds it after the last known field line. An empty value
+        removes the field. Works on an item that was read from queue.md
+        (every item the queue functions return).
+        """
+        if not self.raw or self._snapshot is None:
+            raise ValueError(
+                f"{self.id}: set_extra_field needs an item that was read from queue.md"
+            )
+        lines = self.raw.split("\n")
+        new = [f"      {key}: {value}"] if value else []
+        span = self._extra_field_span(lines, key)
+        if span is None:
+            at = max([end for _, end in self._spans.values()] + [1])
+            span = (at, at)
+        start, end = span
+        lines[start:end] = new
+        delta = len(new) - (end - start)
+        # Known spans never overlap the field: each one is before it or after it.
+        self._spans = {k: (a + delta, b + delta) if a >= end else (a, b)
+                       for k, (a, b) in self._spans.items()}
+        self.raw = "\n".join(lines)
+
+    @property
+    def chain(self) -> str:
+        """Where the work of the item can be found: PR, commit, plan, log entry."""
+        return self.extra_field("chain")
+
+    @property
+    def detail(self) -> str:
+        """Path of the item file that holds the narrative."""
+        return self.extra_field("detail")
+
+    def _render_field(self, key: str) -> list[str]:
+        """Canonical line(s) for one known field; [] when the field is empty."""
+        ind = "      "
+        if key == "priority":
+            if "project" in self._spans:
+                return [f"{ind}priority: {self.priority.value}"]
+            return [f"{ind}priority: {self.priority.value} | project: {self.project}"]
+        if key == "project":
+            return [f"{ind}project: {self.project}"]
+        if key == "notes":
+            if not self.notes:
+                return []
+            body = [ln.strip() for ln in self.notes.splitlines()]
+            return [f"{ind}notes: {body[0]}"] + [NOTES_CONTINUATION_INDENT + ln for ln in body[1:]]
+        if key in ("depends", "supersedes", "duplicates", "refs"):
+            vals = getattr(self, key)
+            return [f"{ind}{key}: {', '.join(vals)}"] if vals else []
+        val = getattr(self, key)
+        return [f"{ind}{key}: {val}"] if val else []
+
+    def _patched(self) -> str:
+        """Rewrite only the parts of the source that changed since the parse."""
+        status0, description0, fields0 = self._snapshot
+        lines = self.raw.split("\n")
+        now = self._field_values()
+        edits: list[tuple[int, int, list[str]]] = []
+        inserts: list[str] = []
+        for key, value in now.items():
+            if value == fields0[key]:
+                continue
+            keys = [key]
+            if key == "priority" and "project" in self._spans:
+                keys = ["priority", "project"]
+            for k in keys:
+                new = self._render_field(k)
+                if k in self._spans:
+                    start, end = self._spans[k]
+                    edits.append((start, end, new))
+                else:
+                    inserts.extend(new)
+        if inserts:
+            at = max([end for _, end in self._spans.values()] + [1])
+            edits.append((at, at, inserts))
+        for start, end, new in sorted(edits, key=lambda e: (e[0], e[1]), reverse=True):
+            lines[start:end] = new
+        if self._status_key() != status0 or self.description != description0:
+            lines[0] = self._header()
+        return "\n".join(lines)
+
+    def _header(self) -> str:
         checkbox = {"OPEN": " ", "CLAIMED": ">", "PARTIAL": ">",
-                    "COMPETING": "?", "REVIEW": "?",
+                    "COMPETING": "?", "REVIEW": "?", "HELD": " ",
                     "BLOCKED": " ", "DONE": "x", "CANCELLED": "x"}[self.state.value]
-        stamp = self._render_stamp()
-        line = f"- [{checkbox}] [{self.id}] [{stamp}] {self.description}"
+        return f"- [{checkbox}] [{self.id}] [{self._render_stamp()}] {self.description}"
+
+    def to_line(self) -> str:
+        """Render item back to queue.md line format.
+
+        An item that was read from queue.md keeps its source text: an
+        unchanged item is returned verbatim, and a changed item has only the
+        changed header or field lines replaced.
+        """
+        if self.raw and self._snapshot is not None:
+            return self._patched()
+        line = self._header()
         fields = []
         fields.append(f"priority: {self.priority.value} | project: {self.project}")
         if self.notes:
@@ -155,6 +339,10 @@ class WorkItem:
         return line
 
     def _render_stamp(self) -> str:
+        # A status the tool did not change keeps the text it was written with.
+        if (self.stamp_raw and self._snapshot is not None
+                and self._status_key() == self._snapshot[0]):
+            return self.stamp_raw
         now = _now_ts()
         if self.state == ItemState.OPEN:
             return "OPEN"
@@ -177,6 +365,8 @@ class WorkItem:
             return f"DONE · {_fmt_ts(self.done_at or utcnow())}"
         elif self.state == ItemState.CANCELLED:
             return "CANCELLED"
+        elif self.state == ItemState.HELD:
+            return "HELD"
         return "OPEN"
 
 
