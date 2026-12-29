@@ -9,6 +9,22 @@ Item IDs: `<DIVISION-CODE>-<3-digit-number>` — assigned sequentially, never re
 
 ## Pending
 
+- [ ] [SWC-054] [OPEN] Live-file layout in the CLI: item files, archive with index, chain field
+      priority: medium | project: misc
+      notes: The convention is documented in docs/LIVE_FILES.md and is not implemented in the CLI.
+             Work, in this order:
+             1. Parser: keep field lines and section headings it does not know when it rewrites queue.md
+             (today next:, chain:, detail: and a held section are removed by claim/done).
+             2. WorkItem: first-class chain and detail fields; HELD status that swarm ready skips.
+             3. swarm add / next_item_id: read archive/INDEX.md so that an archived number is not reused.
+             4. swarm detail: move the narrative of an item to .swarm/items/<ID>.md, verbatim.
+             5. swarm prune: move closed items and old state entries to .swarm/archive/, write INDEX.md,
+             refuse on a dirty file, idempotent; swarm prune --verify for the three conservation checks.
+             6. swarm comments: decide if a thread moves or stays when its item is archived.
+             7. ARCHITECTURE.md: replace "Done items are never deleted" with the archive rule.
+             A reference script with 16 tests exists outside this repository and can be ported.
+      refs: docs/LIVE_FILES.md
+
 - [ ] [SWC-013] [OPEN] Phase 2: schedules.md + workflow composition (cron-based)
       priority: high | project: misc
       notes: scheduler.py: Schedule dataclass, add_schedule(), is_due(), _cron_is_due() (stdlib, no croniter),

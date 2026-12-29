@@ -42,6 +42,7 @@ nav:
       - Agent Roles: ROLES.md
       - Product Board: PRODUCT_BOARD.md
       - Architecture & Internals: ARCHITECTURE.md
+      - Keeping Live Files Short: LIVE_FILES.md
       - Integration Plan: INTEGRATION_PLAN.md
   - swarms.ai Integration:
       - PR Guide: SWARMS_AI_PR_GUIDE.md
