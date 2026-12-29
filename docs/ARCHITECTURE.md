@@ -231,7 +231,9 @@ Division codes are defined in `.swarm/BOOTSTRAP.md` and `GLOSSARY.md`.
 Rules:
 - Items in Active have been claimed (move here from Pending when claimed)
 - Items in Pending are OPEN and sorted by priority
-- Items in Done are kept for history (never deleted)
+- Done items are never deleted. They stay in Done until `swarm prune` moves them
+  verbatim to `.swarm/archive/` (see [Keeping Live Files Short](LIVE_FILES.md))
+- Field lines, status text and sections the parser does not know are kept on a rewrite
 - Use `[>]` checkbox syntax for active items (visual indicator)
 - The `priority` and `project` fields are machine-readable — the CLI parses them
 

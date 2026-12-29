@@ -17,6 +17,7 @@ import subprocess
 import tempfile
 import time
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any, Iterator
@@ -323,8 +324,10 @@ def resolve_claims(
             continue
         item = all_items[item_id]
 
-        # DONE in queue.md always wins over any dynamic claim
-        if item.state == ItemState.DONE:
+        # DONE in queue.md always wins over any dynamic claim. So do the two
+        # states that only a person writes there: a cancelled or a held item
+        # must not be reopened or re-claimed by an older record in the trail.
+        if item.state in (ItemState.DONE, ItemState.CANCELLED, ItemState.HELD):
             continue
 
         per_agent = list(agent_claims.values())
@@ -394,46 +397,120 @@ def resolve_claims(
     return active, pending, done
 
 
-def _split_sections(text: str) -> dict[str, str]:
-    """Split queue.md text into section name → content."""
-    result: dict[str, str] = {}
-    current: str | None = None
-    lines: list[str] = []
+KNOWN_SECTIONS = ("Active", "Pending", "Done")
+_HEADING_RE = re.compile(r"^## (?P<title>.+?)\s*$")
+_FENCE_RE = re.compile(r"^\s*(```|~~~)")
+
+
+@dataclass
+class QueueSection:
+    """One ``## `` section of queue.md."""
+    title: str
+    lines: list[str]        # body, verbatim, without the heading line
+
+    @property
+    def known(self) -> bool:
+        return self.title in KNOWN_SECTIONS
+
+
+def _queue_layout(text: str) -> tuple[list[str], list[QueueSection]]:
+    """Split queue.md into (preamble lines, sections in file order).
+
+    Every ``## `` heading starts a section, not only Active / Pending / Done:
+    a section the tool does not know (for example ``## Held``) is carried
+    through a rewrite verbatim. Headings inside a code fence are text.
+    """
+    preamble: list[str] = []
+    sections: list[QueueSection] = []
+    in_fence = False
     for line in text.splitlines():
-        m = re.match(r"^## (Active|Pending|Done)$", line)
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+        m = None if in_fence else _HEADING_RE.match(line)
         if m:
-            if current is not None:
-                result[current] = "\n".join(lines)
-            current = m.group(1)
-            lines = []
+            sections.append(QueueSection(title=m.group("title"), lines=[]))
+        elif sections:
+            sections[-1].lines.append(line)
         else:
-            if current is not None:
-                lines.append(line)
-    if current:
-        result[current] = "\n".join(lines)
+            preamble.append(line)
+    return preamble, sections
+
+
+def _split_sections(text: str) -> dict[str, str]:
+    """Split queue.md text into section name → content (known sections only)."""
+    result: dict[str, str] = {}
+    for section in _queue_layout(text)[1]:
+        if section.known and section.title not in result:
+            result[section.title] = "\n".join(section.lines)
     return result
+
+
+# A line at column 0 that ends the item above it: a sub-heading, an HTML
+# comment, a rule, or a list entry the item pattern does not match (for
+# example a hand-written item with two ids, "[API-052/053]").
+_ITEM_END_RE = re.compile(r"^(#|<!--|---|- \[)")
+
+
+def _segments(lines: list[str]) -> list[tuple[str, Any]]:
+    """Split the body of a section into ("item", WorkItem) and ("text", [lines]).
+
+    Every line lands in exactly one segment, in file order, so the section
+    can be written back without a loss. Inside a code fence nothing starts
+    an item or ends one.
+    """
+    out: list[tuple[str, Any]] = []
+    raws: list[list[str]] = []          # source lines of each item, by position
+    in_fence = False
+    for line in lines:
+        item = None if in_fence else WorkItem.parse_line(line)
+        if item is not None:
+            out.append(("item", item))
+            raws.append([line])
+        elif not in_fence and _ITEM_END_RE.match(line):
+            out.append(("text", [line]))
+        elif out and out[-1][0] == "item":
+            raws[-1].append(line)
+        elif out:
+            out[-1][1].append(line)
+        else:
+            out.append(("text", [line]))
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+    n = 0
+    for kind, seg in out:
+        if kind == "item":
+            _read_fields(seg, raws[n])
+            n += 1
+    return out
 
 
 def _parse_items(section_text: str) -> list[WorkItem]:
     """Parse a section of queue.md into WorkItems, attaching continuation fields."""
-    items: list[WorkItem] = []
-    current_item: WorkItem | None = None
+    return [seg for kind, seg in _segments(section_text.splitlines()) if kind == "item"]
+
+
+def _read_fields(current_item: WorkItem, raw: list[str]) -> None:
+    """Read the field lines of one item from its source lines.
+
+    The item also records the source lines and where each known field sits
+    in them, so that WorkItem.to_line() can rewrite the item without losing
+    a line the parser does not know.
+    """
+    spans: dict[str, tuple[int, int]] = {}
     notes_indent: int | None = None   # indent of the open notes field, if any
-    for line in section_text.splitlines():
-        item = WorkItem.parse_line(line)
+    for at, line in enumerate(raw):
+        if at == 0:
+            continue
         indent = len(line) - len(line.lstrip())
-        if item:
-            current_item = item
-            items.append(item)
-            notes_indent = None
-        elif (current_item and notes_indent is not None
-              and line.strip() and indent > notes_indent):
+        if notes_indent is not None and line.strip() and indent > notes_indent:
             # Continuation of a multi-line notes value. Checked before
             # FIELD_RE: a wrapped line can itself start with "refs: ...".
             current_item.notes += "\n" + line.strip()
-        elif current_item and (fm := FIELD_RE.match(line)):
+            spans["notes"] = (spans["notes"][0], at + 1)
+        elif fm := FIELD_RE.match(line):
             notes_indent = None
             key, value = fm.group("key"), fm.group("value").strip()
+            spans[key] = (at, at + 1)
             if key == "priority":
                 # value format: "high | project: cloud-stability". The project
                 # is the rest of the line: a project value may contain "|".
@@ -475,7 +552,7 @@ def _parse_items(section_text: str) -> list[WorkItem]:
                     pass
         elif line.strip():
             notes_indent = None
-    return items
+    current_item.remember_source(raw, spans)
 
 
 def write_queue(
@@ -484,35 +561,125 @@ def write_queue(
     pending: list[WorkItem],
     done: list[WorkItem],
 ) -> None:
-    """Write queue.md atomically from three lists."""
-    lines = [
+    """Write queue.md atomically from three lists.
+
+    The file that is on disk gives the layout: its text above the first
+    section, the order of its sections, the text between a heading and the
+    first item, and every section other than Active / Pending / Done are
+    kept as they are. Only the items of the three known sections are written
+    from the lists.
+    """
+    default_preamble = [
         f"# Queue — {_division_name(paths)} ({_level_label(paths)})",
         "",
         "Items are listed in priority order within each section.",
         "Item IDs: `<DIVISION-CODE>-<3-digit-number>` — assigned sequentially, never reused.",
         "",
         "---",
-        "",
-        "## Active",
-        "",
     ]
-    for item in active:
-        lines.append(item.to_line())
-        lines.append("")
+    preamble: list[str] = []
+    sections: list[QueueSection] = []
+    if paths.queue.exists():
+        preamble, sections = _queue_layout(paths.queue.read_text(encoding="utf-8"))
+    while preamble and not preamble[-1].strip():
+        preamble = preamble[:-1]
+    if not preamble:
+        preamble = default_preamble
 
-    lines += ["## Pending", ""]
     # Sort pending by priority
-    pending_sorted = sorted(pending, key=lambda i: PRIORITY_ORDER.get(i.priority, 99))
-    for item in pending_sorted:
-        lines.append(item.to_line())
-        lines.append("")
+    by_title = {
+        "Active": list(active),
+        "Pending": sorted(pending, key=lambda i: PRIORITY_ORDER.get(i.priority, 99)),
+        "Done": list(done),
+    }
+    present = {sec.title for sec in sections if sec.known}
+    ordered = [sec for sec in sections]
+    for title in KNOWN_SECTIONS:
+        if title not in present:
+            # A known section that the file lacks goes in canonical order,
+            # in front of the first known section that follows it.
+            later = KNOWN_SECTIONS[KNOWN_SECTIONS.index(title) + 1:]
+            at = next((n for n, sec in enumerate(ordered) if sec.title in later), len(ordered))
+            ordered.insert(at, QueueSection(title=title, lines=[]))
 
-    lines += ["## Done", ""]
-    for item in done:
-        lines.append(item.to_line())
-        lines.append("")
+    lines = list(preamble) + [""]
+    written: set[str] = set()
+    for sec in ordered:
+        lines += [f"## {sec.title}", ""]
+        if sec.known and sec.title not in written:
+            written.add(sec.title)
+            # Text that is not part of an item stays in front of the item it
+            # stood in front of. If that item left the section, the text goes
+            # to the end of the section.
+            anchored: list[tuple[str | None, list[str]]] = []
+            waiting: list[list[str]] = []
+            for kind, seg in _segments(sec.lines):
+                if kind == "text":
+                    waiting.append(seg)
+                else:
+                    anchored += [(seg.id, text) for text in waiting]
+                    waiting = []
+            anchored += [(None, text) for text in waiting]
+            staying = {item.id for item in by_title[sec.title]}
+
+            def emit(text: list[str]) -> None:
+                while text and not text[0].strip():
+                    text = text[1:]
+                while text and not text[-1].strip():
+                    text = text[:-1]
+                if text:
+                    lines.extend(text + [""])
+
+            for item in by_title[sec.title]:
+                for anchor, text in anchored:
+                    if anchor == item.id:
+                        emit(text)
+                lines.append(item.to_line())
+                lines.append("")
+            for anchor, text in anchored:
+                if anchor is None or anchor not in staying:
+                    emit(text)
+        else:
+            body = list(sec.lines)
+            while body and not body[0].strip():
+                body = body[1:]
+            while body and not body[-1].strip():
+                body = body[:-1]
+            if body:
+                lines += body + [""]
 
     _atomic_write(paths.queue, "\n".join(lines))
+
+
+def _all_item_numbers(paths: SwarmPaths, division_code: str) -> set[int]:
+    """Every number that was ever given out for a division code.
+
+    Looks past the three live sections: at items in other sections of
+    queue.md, at the archive (``archive/INDEX.md`` and ``archive/queue-*.md``)
+    and at the item files in ``items/``. An archived item keeps its number.
+    """
+    code = re.escape(division_code)
+    header_re = re.compile(rf"^- \[.\] \[{code}-(\d+(?:/\d+)*)\]", re.MULTILINE)
+    index_re = re.compile(rf"^\|\s*{code}-(\d+)(?:/\d+)*\s*\|", re.MULTILINE)
+    numbers: set[int] = set()
+    texts: list[str] = []
+    if paths.queue.exists():
+        texts.append(paths.queue.read_text(encoding="utf-8"))
+    archive = paths.root / "archive"
+    if archive.is_dir():
+        for f in sorted(archive.glob("*.md")):
+            texts.append(f.read_text(encoding="utf-8"))
+    for text in texts:
+        for m in header_re.finditer(text):
+            numbers.update(int(n) for n in m.group(1).split("/"))
+        numbers.update(int(m.group(1)) for m in index_re.finditer(text))
+    items_dir = paths.root / "items"
+    if items_dir.is_dir():
+        file_re = re.compile(rf"^{code}-(\d+(?:_\d+)*)$")
+        for f in items_dir.glob("*.md"):
+            if m := file_re.match(f.stem):
+                numbers.update(int(n) for n in m.group(1).split("_"))
+    return numbers
 
 
 def next_item_id(paths: SwarmPaths, division_code: str) -> str:
@@ -526,7 +693,7 @@ def next_item_id(paths: SwarmPaths, division_code: str) -> str:
     active, pending, done = read_queue(paths)
     all_items = active + pending + done
     id_re = re.compile(rf"^{re.escape(division_code)}-(\d+)$")
-    max_num = 0
+    max_num = max(_all_item_numbers(paths, division_code), default=0)
     for item in all_items:
         if m := id_re.match(item.id):
             max_num = max(max_num, int(m.group(1)))
@@ -569,6 +736,11 @@ def claim_item(paths: SwarmPaths, item_id: str, agent_id: str, compete: bool = F
         target = _find_item(pending + active, item_id)
         if target is None:
             raise ValueError(f"Item {item_id} not found in active or pending queue.")
+        if target.state == ItemState.HELD:
+            raise ValueError(
+                f"Item {item_id} is HELD and is not open for pickup. "
+                "Change its status to OPEN in queue.md to release it."
+            )
 
         own = (target.state in (ItemState.CLAIMED, ItemState.PARTIAL)
                and target.claimed_by == agent_id)
@@ -608,8 +780,13 @@ def claim_item(paths: SwarmPaths, item_id: str, agent_id: str, compete: bool = F
     return _find_item(active + pending + done, item_id) or target
 
 
-def done_item(paths: SwarmPaths, item_id: str, agent_id: str, note: str = "") -> WorkItem:
-    """Mark a claimed item as done; appends a DONE release record to the trail."""
+def done_item(paths: SwarmPaths, item_id: str, agent_id: str, note: str = "",
+              chain: str = "") -> WorkItem:
+    """Mark a claimed item as done; appends a DONE release record to the trail.
+
+    *chain* records where the work can be found afterwards (``PR #118``,
+    ``commit 3fa9c21``, ``plan .swarm/PLAN.md``) as the item's ``chain:`` line.
+    """
     active, pending, done = read_queue(paths)
     target = _find_item(active + pending, item_id)
     if target is None:
@@ -619,6 +796,8 @@ def done_item(paths: SwarmPaths, item_id: str, agent_id: str, note: str = "") ->
     target.done_at = utcnow()
     if note:
         target.notes = (target.notes + " | " + note).strip(" | ")
+    if chain:
+        target.set_extra_field("chain", chain.strip())
 
     active = [i for i in active if i.id != item_id]
     pending = [i for i in pending if i.id != item_id]
@@ -1397,9 +1576,9 @@ def get_colony_summary(root_path: Path) -> dict[str, Any]:
                 "is_org": paths.is_org_level(),
                 "state": state,
                 "queue": {
-                    "active": [i.__dict__ for i in active],
-                    "pending": [i.__dict__ for i in pending],
-                    "done": [i.__dict__ for i in done],
+                    "active": [i.public_dict() for i in active],
+                    "pending": [i.public_dict() for i in pending],
+                    "done": [i.public_dict() for i in done],
                 },
                 "history": history
             }

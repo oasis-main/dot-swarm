@@ -6,6 +6,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Added — live file layout
+
+- **`swarm detail`** moves the narrative of each live item to
+  `.swarm/items/<ID>.md`; **`swarm prune`** moves closed items and old state
+  entries to `.swarm/archive/` and writes `archive/INDEX.md`. Both move text
+  verbatim, refuse on uncommitted changes, and change nothing on a second
+  run. `swarm prune --verify <git-ref>` reports any line or id that was lost.
+- **`swarm done --chain`** records where the work of an item can be found.
+- **`HELD` status.** An item whose status starts with `HELD` is not listed by
+  `swarm ready` and cannot be claimed.
+- **`swarm comments`** also prints the `## Notes`, `## Feedback` and
+  `## Discussion` sections of the item file.
+
+### Fixed — CLI writes lost hand-written text in queue.md
+
+- A write command rewrote every item from its parsed fields. Field lines the
+  parser did not know (`next:`, `chain:`, `detail:`), a status such as
+  `[MERGED PR #118 · not deployed]`, the text above the first section and
+  every section other than Active, Pending and Done were removed. An item is
+  now written back from its source text, and only the changed header or
+  field lines are replaced.
+- A checked item with a free-form status (`[DONE · alice 2026-02-20]`) read
+  as OPEN. It now reads as DONE.
+- `swarm add` took the next number from the three live sections only, so the
+  number of an archived or held item could be given out again.
+
+### Changed
+
+- A `## ` heading other than Active, Pending and Done now starts a section of
+  its own. The section is kept verbatim, and its items are not offered as
+  work. Before, the heading was ignored and the items below it belonged to
+  the section above.
+- A cancelled or held status that a person wrote in `queue.md` is no longer
+  replaced by an older record in the claims trail.
+- Text between two items (a sub-heading, a comment, a rule) keeps its place in
+  front of the item it stood in front of when another item leaves the section.
+
 ### Added — product board
 
 - **`swarm board init` / `swarm board sync [--watch]`.** A product board in

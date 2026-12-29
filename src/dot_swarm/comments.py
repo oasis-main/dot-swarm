@@ -144,6 +144,42 @@ def read_comments(paths: SwarmPaths, item_id: str) -> list[Comment]:
     return out
 
 
+ITEM_FILE_SECTIONS = ("Notes", "Feedback", "Discussion")
+
+
+def read_item_sections(paths: SwarmPaths, item_id: str) -> dict[str, str]:
+    """Notes, feedback and discussion written by hand in the item file.
+
+    ``.swarm/items/<ID>.md`` may carry the optional headings ``## Notes``,
+    ``## Feedback`` and ``## Discussion`` (docs/LIVE_FILES.md). They are the
+    form that needs no tool: an agent that only edits markdown writes there,
+    and a plain file search finds the text. The signed thread in
+    ``comments/<ID>.jsonl`` is the other form. ``swarm comments`` shows both,
+    so neither is hidden from a reader who uses only one.
+
+    Returns {heading: text} for the headings that are present and not empty.
+    A heading inside a code fence is text, not a heading.
+    """
+    path = paths.root / "items" / f"{item_id.replace('/', '_')}.md"
+    if not path.is_file():
+        return {}
+    found: dict[str, list[str]] = {}
+    current: str | None = None
+    in_fence = False
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if line.lstrip().startswith(("```", "~~~")):
+            in_fence = not in_fence
+        if not in_fence and line.startswith("## "):
+            title = line[3:].strip()
+            current = title if title in ITEM_FILE_SECTIONS else None
+            if current is not None:
+                found.setdefault(current, [])
+            continue
+        if current is not None:
+            found[current].append(line)
+    return {k: "\n".join(v).strip() for k, v in found.items() if "\n".join(v).strip()}
+
+
 def verify_comment(paths: SwarmPaths, comment: Comment) -> bool:
     """True iff comment.signature verifies against agent_id's REGISTERED
     public key (never a key supplied by the comment itself). False — not
